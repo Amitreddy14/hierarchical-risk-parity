@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hierarchical risk parity against Markowitz</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f6f6f4; --surface: #ffffff; --ink: #191919; --muted: #666666; --rule: #e2e2de;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --neg: #dc3c3d; --mid: #efefef;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #111111; --surface: #191919; --ink: #efefef; --muted: #9c9c9c; --rule: #333333;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --neg: #eb6263; --mid: #383838;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 32px 16px 56px; }
+h1 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 4px; }
+h2 { font-size: 1.1rem; margin: 0 0 4px; }
+h3 { font-size: .95rem; margin: 16px 0 6px; }
+p { margin: 0 0 12px; max-width: 72ch; }
+a { color: inherit; }
+.muted { color: var(--muted); font-size: .9rem; }
+.controls { display: flex; flex-wrap: wrap; gap: 16px; margin: 12px 0; }
+label { font-size: .9rem; color: var(--muted); }
+select { font: inherit; color: var(--ink); background: var(--surface); margin-left: 6px;
+  border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; max-width: 100%; }
+section { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px;
+  padding: 20px; margin: 16px 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: .9rem; margin: 8px 0; align-items: center; }
+.key { display: inline-block; width: 18px; height: 0; border-top: 2px solid; margin-right: 6px;
+  vertical-align: middle; }
+.ramp { display: inline-block; width: 160px; height: 10px; border: 1px solid var(--rule); margin: 0 6px;
+  vertical-align: middle; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .92rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+th { font-weight: 600; color: var(--muted); vertical-align: bottom; white-space: normal; }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+tr.own td { font-weight: 650; }
+.plot { position: relative; }
+svg { display: block; width: 100%; }
+#growth { height: 300px; touch-action: pan-y; }
+svg text { fill: var(--muted); font-size: 12px; }
+svg:focus-visible, select:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+.heat { display: grid; grid-template-columns: 44px 1fr; }
+.heat .names div { height: 14px; line-height: 14px; font-size: 11px; color: var(--muted); }
+.heat canvas { width: 100%; image-rendering: pixelated; border: 1px solid var(--rule); display: block; }
+.years { position: relative; height: 18px; grid-column: 2; font-size: 11px; color: var(--muted); }
+.years span { position: absolute; }
+#tip { position: absolute; z-index: 2; pointer-events: none; background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 6px 10px; font-size: .85rem; white-space: nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hierarchical risk parity against Markowitz</h1>
+  <p class="muted" id="intro"></p>
+
+  <section>
+    <h2>Out-of-sample scorecard</h2>
+    <p id="verdict"></p>
+    <div class="scroll"><table id="scores"></table></div>
+    <p class="muted" id="scoreNote" style="margin-top:12px"></p>
+  </section>
+
+  <section>
+    <h2>How stable are the weights?</h2>
+    <p class="muted">Turnover counts buys and sells. The last two columns show the share of the portfolio
+      that would move if one asset's volatility estimate rose by a tenth, or if the same window of days
+      were redrawn at random, which also disturbs the correlations and the tree.</p>
+    <div class="scroll"><table id="stable"></table></div>
+  </section>
+
+  <section>
+    <h2>How the weights moved</h2>
+    <div class="controls"><label>Compare HRP with<select id="rival"></select></label></div>
+    <div class="legend muted" id="heatLegend"></div>
+    <h3 id="heatA"></h3><div class="heat" id="mapA"></div>
+    <h3 id="heatB"></h3><div class="heat" id="mapB"></div>
+    <p class="muted" style="margin-top:12px">One column per monthly rebalance, one row per asset. Steady
+      weights make long horizontal streaks. Weights that swing make vertical edges.</p>
+    <h3>Growth of $1 after trading costs (log scale)</h3>
+    <div class="legend" id="growthLegend"></div>
+    <div class="plot"><svg id="growth" tabindex="0" role="img" aria-label="Growth of one dollar in each strategy"></svg></div>
+  </section>
+
+  <section>
+    <h2>Today's clusters and weights</h2>
+    <p class="muted" id="treeNote"></p>
+    <div class="controls">
+      <label>Linkage<select id="linkage"></select></label>
+      <label>Split capital<select id="split">
+        <option value="halves">in halves (original HRP)</option>
+        <option value="tree">where the tree branches</option>
+      </select></label>
+    </div>
+    <div class="scroll"><svg id="tree" role="img" aria-label="Cluster tree, weights and correlations"></svg></div>
+  </section>
+
+  <section>
+    <h2>Does the linkage method matter?</h2>
+    <p class="muted">Linkage decides which clusters merge first. "Distance from original" is the share of
+      the portfolio you would trade, on average, to switch from the original's weights to this variant's.</p>
+    <div class="scroll"><table id="linkages"></table></div>
+  </section>
+
+  <section>
+    <h2>Does the result survive other settings?</h2>
+    <p class="muted">Short windows make the covariance estimate noisier. All rows cover the same days.
+      Each cell shows volatility, then yearly turnover.</p>
+    <div class="scroll"><table id="robust"></table></div>
+  </section>
+
+  <p class="muted">Educational project, not investment advice. Prices come from Yahoo Finance.
+    <a href="results.json">Download every number as JSON</a>.</p>
+</main>
+<div id="tip" hidden></div>
+
+<script id="data" type="application/json">__DATA__</script>
+<script>
+const D = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+const S = D.strategies, HRP = D.settings.headline;
+const NAMES = {
+  hrp_single: "HRP (single linkage)", min_variance: "Markowitz, shorting allowed",
+  min_variance_long: "Markowitz, long only", min_variance_shrunk: "Markowitz, long only, shrunk",
+  max_sharpe: "Markowitz, maximum Sharpe", inverse_variance: "Inverse variance (no clusters)",
+  equal: "Equal weight" };
+const MAIN = Object.keys(NAMES), LINKS = ["single", "average", "complete", "ward"];
+const cap = s => s[0].toUpperCase() + s.slice(1);
+const minus = s => s.replace("-", "\u2212");
+const pct = (v, d = 1) => minus((100 * v).toFixed(d)) + "%";
+const num = v => minus(v.toFixed(2));
+const p = v => v < 0.001 ? "p < 0.001" : "p = " + v.toFixed(3);
+const day = s => new Date(s + "T00:00Z").toLocaleDateString("en-GB",
+  { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+const node = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
+const svgNode = (parent, name, attrs, text) => {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return parent.appendChild(e);
+};
+
+function fill(table, head, rows, own = -1) {
+  const line = (cells, tag) => { const tr = node("tr"); tr.append(...cells.map(c => node(tag, c))); return tr; };
+  const thead = node("thead"), tbody = node("tbody");
+  thead.append(line(head, "th"));
+  rows.forEach((r, i) => { const tr = line(r, "td"); if (i === own) tr.className = "own"; tbody.append(tr); });
+  table.replaceChildren(thead, tbody);
+}
+
+function tipAt(e, lines) {
+  const tip = $("tip");
+  tip.replaceChildren(...lines.map(l => typeof l === "string" ? node("div", l) : l));
+  tip.hidden = false;
+  const x = e.pageX + 14, room = document.documentElement.clientWidth;
+  tip.style.left = Math.max(4, x + tip.offsetWidth > room ? e.pageX - 14 - tip.offsetWidth : x) + "px";
+  tip.style.top = e.pageY + 14 + "px";
+}
+const hideTip = () => { $("tip").hidden = true; };
+
+function scorecard() {
+  $("intro").textContent = `${D.assets.length} ETFs across stocks, bonds, property and commodities. Every ` +
+    `result covers ${day(D.test_start)} to ${day(D.as_of)}, on days the weights had not seen.`;
+  const h = S[HRP].score, m = S.min_variance.score, l = S.min_variance_long.score;
+  const sharpe = S.min_variance.headline_minus_this.sharpe.p_value;
+  const word = (a, b, more, less) => a > b ? more : less;
+  const kept = v => `promised ${pct(v.predicted_vol)} volatility and delivered ${pct(v.vol)}`;
+  $("verdict").textContent =
+    `Markowitz with shorting ${kept(m)}. HRP ${kept(h)}. HRP traded ` +
+    `${word(h.annual_turnover, m.annual_turnover, "more", "less")} than Markowitz with shorting and ` +
+    `${word(h.annual_turnover, l.annual_turnover, "more", "less")} than long-only Markowitz. Its volatility was ` +
+    `${word(h.vol, m.vol, "higher", "lower")} than the first and ${word(h.vol, l.vol, "higher", "lower")} than the second. ` +
+    `The Sharpe ratio gap between HRP and Markowitz with shorting is ` +
+    `${sharpe < 0.05 ? "statistically significant" : "not statistically significant"} (${p(sharpe)}).`;
+  fill($("scores"), ["Strategy", "Return", "Volatility", "Promised volatility", "Sharpe", "HRP's Sharpe lead",
+    "Worst fall"],
+    MAIN.map(k => {
+      const s = S[k].score, d = S[k].headline_minus_this;
+      return [NAMES[k], pct(s.annual_return), pct(s.vol), pct(s.predicted_vol), num(s.sharpe),
+        d ? `${num(d.sharpe.estimate)} (${p(d.sharpe.p_value)})` : "–", pct(s.max_drawdown)];
+    }), 0);
+  fill($("stable"), ["Strategy", "Turnover a year", "Move if one volatility is 10% higher", "Move from estimation noise"],
+    MAIN.map(k => [NAMES[k], pct(S[k].score.annual_turnover, 0), pct(S[k].stability.one_vol),
+      pct(S[k].stability.redraw)]), 0);
+  $("scoreNote").textContent = `Rebalanced monthly on the previous ${D.settings.lookback} days, traded one day later, ` +
+    `after ${D.settings.cost_bps} basis points per trade. Promised volatility is what the estimation window implied. ` +
+    `Significance comes from a block bootstrap ` +
+    `and is not corrected for testing several rivals.`;
+}
+
+const CLIP = 0.5;
+function heat(box, title, key) {
+  const W = S[key].weights, order = D.today.trees.single.order, rows = order.length, cols = W.length;
+  title.textContent = NAMES[key];
+  const names = node("div"), canvas = node("canvas"), years = node("div");
+  names.className = "names"; years.className = "years";
+  names.append(...order.map(i => node("div", D.assets[i].symbol)));
+  canvas.width = cols; canvas.height = rows; canvas.style.height = rows * 14 + "px";
+  const image = new ImageData(cols, rows), zero = rgb(css("--surface")), up = rgb(css("--s1")), down = rgb(css("--neg"));
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const w = W[c][order[r]];
+    image.data.set([...mix(zero, w < 0 ? down : up, Math.min(1, Math.abs(w) / CLIP)), 255], 4 * (r * cols + c));
+  }
+  canvas.getContext("2d").putImageData(image, 0, 0);
+  D.rebalances.forEach((d, c) => {
+    if (d.slice(5, 7) !== "01" || +d.slice(0, 4) % 4) return;
+    const span = node("span", d.slice(0, 4)); span.style.left = 100 * c / cols + "%"; years.append(span);
+  });
+  const hover = e => {
+    const b = canvas.getBoundingClientRect();
+    const c = Math.max(0, Math.min(cols - 1, Math.floor((e.clientX - b.left) / b.width * cols)));
+    const r = Math.max(0, Math.min(rows - 1, Math.floor((e.clientY - b.top) / b.height * rows)));
+    const a = D.assets[order[r]];
+    tipAt(e, [node("b", pct(W[c][order[r]])), `${a.symbol}, ${a.name}`, day(D.rebalances[c])]);
+  };
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", `Monthly weights of ${NAMES[key]}`);
+  canvas.addEventListener("pointermove", hover); canvas.addEventListener("pointerdown", hover);
+  canvas.addEventListener("pointerleave", hideTip);
+  box.replaceChildren(names, canvas, years);
+}
+
+let view;
+function growth(rival) {
+  const svg = $("growth"), W = svg.clientWidth || 900, H = 300, L = 44, R = 8, T = 10, B = 26;
+  const lines = [[HRP, "--s1"], [rival, "--s2"], ...(rival === "equal" ? [] : [["equal", "--s3"]])];
+  $("growthLegend").replaceChildren(...lines.map(([k, c]) => {
+    const s = node("span"), i = node("i"); i.className = "key"; i.style.borderColor = `var(${c})`;
+    s.append(i, NAMES[k]); return s;
+  }));
+  const n = D.weeks.length, all = lines.flatMap(([k]) => S[k].growth);
+  const lo = Math.log(Math.min(...all)), hi = Math.log(Math.max(...all));
+  const x = i => L + i * (W - L - R) / (n - 1), y = v => T + (hi - Math.log(v)) / (hi - lo) * (H - T - B);
+  svg.replaceChildren(); svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  for (const v of [.25, .5, .75, 1, 1.5, 2, 3, 4, 6, 8, 12]) {
+    if (Math.log(v) < lo || Math.log(v) > hi) continue;
+    svgNode(svg, "line", { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: "var(--rule)" });
+    svgNode(svg, "text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, "$" + v);
+  }
+  D.weeks.forEach((d, i) => {
+    if (i && d.slice(0, 4) !== D.weeks[i - 1].slice(0, 4) && +d.slice(0, 4) % 4 === 0)
+      svgNode(svg, "text", { x: x(i), y: H - 6, "text-anchor": "middle" }, d.slice(0, 4));
+  });
+  for (const [k, c] of [...lines].reverse())
+    svgNode(svg, "path", { d: "M" + S[k].growth.map((v, i) => x(i).toFixed(1) + " " + y(v).toFixed(1)).join("L"),
+      fill: "none", stroke: `var(${c})`, "stroke-width": 2, "stroke-linejoin": "round" });
+  const hair = svgNode(svg, "line", { y1: T, y2: H - B, stroke: "var(--muted)", visibility: "hidden" });
+  view = { lines, n, x, hair, W, L, R, i: n - 1 };
+}
+function showWeek(i, e) {
+  const { lines, n, x, hair } = view;
+  view.i = i = Math.max(0, Math.min(n - 1, i));
+  hair.setAttribute("x1", x(i)); hair.setAttribute("x2", x(i)); hair.setAttribute("visibility", "visible");
+  const b = $("growth").getBoundingClientRect();
+  tipAt(e || { pageX: b.left + scrollX + x(i), pageY: b.top + scrollY }, [day(D.weeks[i]), ...lines.map(([k, c]) => {
+    const row = node("div"), key = node("i"); key.className = "key"; key.style.borderColor = `var(${c})`;
+    row.append(key, node("b", "$" + S[k].growth[i].toFixed(2)), " " + NAMES[k]); return row;
+  })]);
+}
+const hideWeek = () => { hideTip(); view.hair.setAttribute("visibility", "hidden"); };
+
+function tree() {
+  const t = D.today.trees[$("linkage").value], w = t[$("split").value], n = t.order.length;
+  const svg = $("tree"), row = 20, top = 24, TW = 210, NW = 48, BW = 190, X2 = TW + NW + BW + 20;
+  const W = X2 + n * row + 4, H = top + n * row + 8;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.style.minWidth = "720px"; svg.style.height = "auto";
+  svg.replaceChildren();
+  const y = k => top + (k + .5) * row, high = Math.max(...t.height.flat()), tx = h => TW - 6 - h / high * (TW - 16);
+  svgNode(svg, "text", { x: 4, y: 14 }, "Cluster tree");
+  svgNode(svg, "text", { x: TW + NW, y: 14 }, "HRP weight");
+  svgNode(svg, "text", { x: X2, y: 14 }, "Correlation, in tree order");
+  t.x.forEach((xs, j) => svgNode(svg, "path", { fill: "none", stroke: "var(--muted)", "stroke-width": 1.5,
+    d: "M" + xs.map((v, i) => tx(t.height[j][i]).toFixed(1) + " " + y(v).toFixed(1)).join("L") }));
+  const max = Math.max(...w), mid = rgb(css("--mid")), up = rgb(css("--s1")), down = rgb(css("--neg"));
+  t.order.forEach((a, k) => {
+    const asset = D.assets[a], len = Math.max(1, w[a] / max * (BW - 50));
+    svgNode(svg, "text", { x: TW, y: y(k) + 4 }, asset.symbol);
+    svgNode(svg, "path", { fill: "var(--s1)",
+      d: `M${TW + NW} ${y(k) - 7}h${Math.max(0, len - 4)}q${Math.min(4, len)} 0 ${Math.min(4, len)} 4v6q0 4 ${-Math.min(4, len)} 4h${-Math.max(0, len - 4)}z` });
+    svgNode(svg, "text", { x: TW + NW + len + 5, y: y(k) + 4 }, pct(w[a]));
+    const hit = svgNode(svg, "rect", { x: TW, y: y(k) - row / 2, width: NW + BW, height: row, fill: "transparent" });
+    hit.addEventListener("pointermove", e => tipAt(e, [node("b", pct(w[a])), `${asset.symbol}, ${asset.name}`,
+      `Volatility ${pct(D.today.vol[a])}`]));
+    hit.addEventListener("pointerleave", hideTip);
+    t.order.forEach((b, c) => {
+      const r = D.today.correlation[a][b];
+      const cell = svgNode(svg, "rect", { x: X2 + c * row, y: top + k * row, width: row - 1, height: row - 1,
+        fill: `rgb(${mix(mid, r < 0 ? down : up, Math.abs(r))})` });
+      cell.addEventListener("pointermove", e => tipAt(e, [node("b", num(r)), `${asset.symbol} and ${D.assets[b].symbol}`]));
+      cell.addEventListener("pointerleave", hideTip);
+    });
+  });
+}
+
+function tables() {
+  const base = S[HRP].weights;
+  const gap = k => S[k].weights.reduce((sum, w, i) =>
+    sum + w.reduce((s, v, j) => s + Math.abs(v - base[i][j]), 0) / 2, 0) / base.length;
+  const variants = LINKS.flatMap(m => [[`hrp_${m}`, m, "halves"], [`hrp_tree_${m}`, m, "tree branches"]])
+    .sort((a, b) => a[2].localeCompare(b[2]));
+  fill($("linkages"), ["Linkage", "Split", "Volatility", "Sharpe", "Worst fall", "Turnover a year",
+    "Move from estimation noise", "Distance from original"], variants.map(([k, m, split]) => {
+    const s = S[k].score;
+    return [cap(m), split, pct(s.vol), num(s.sharpe), pct(s.max_drawdown), pct(s.annual_turnover, 0),
+      pct(S[k].stability.redraw), k === HRP ? "–" : pct(gap(k))];
+  }), 0);
+  const cols = Object.keys(D.robustness[0].scores);
+  fill($("robust"), ["Window", ...cols.map(k => NAMES[k])], D.robustness.map(r =>
+    [r.label, ...cols.map(k => `${pct(r.scores[k].vol)} · ${pct(r.scores[k].annual_turnover, 0)}`)]));
+}
+
+function legend() {
+  const ramp = (a, b, left, right) => {
+    const s = node("span"), i = node("i"); i.className = "ramp";
+    i.style.background = `linear-gradient(90deg, var(${a}), var(${b}))`;
+    s.append(left, i, right); return s;
+  };
+  $("heatLegend").replaceChildren(ramp("--surface", "--s1", "0%", "50% or more"),
+    ramp("--surface", "--neg", "0%", "short 50% or more"));
+}
+function compare() {
+  const rival = $("rival").value;
+  heat($("mapA"), $("heatA"), HRP); heat($("mapB"), $("heatB"), rival); growth(rival);
+}
+
+MAIN.filter(k => k !== HRP).forEach(k => $("rival").add(new Option(NAMES[k], k)));
+LINKS.forEach(m => $("linkage").add(new Option(cap(m), m)));
+$("treeNote").textContent = `Estimated on the ${D.settings.lookback} days to ${day(D.as_of)}. Assets that behave alike ` +
+  `join early, near the labels, and sit side by side. Blue is positive correlation and red is negative.`;
+scorecard(); legend(); compare(); tree(); tables();
+
+$("rival").addEventListener("change", compare);
+$("linkage").addEventListener("change", tree);
+$("split").addEventListener("change", tree);
+const week = e => {
+  const b = $("growth").getBoundingClientRect(), { L, R, W, n } = view;
+  showWeek(Math.round((e.clientX - b.left - L) / (W - L - R) * (n - 1)), e);
+};
+$("growth").addEventListener("pointermove", week);
+$("growth").addEventListener("pointerdown", week);
+$("growth").addEventListener("pointerleave", hideWeek);
+$("growth").addEventListener("focus", () => { if ($("growth").matches(":focus-visible")) showWeek(view.i); });
+$("growth").addEventListener("blur", hideWeek);
+$("growth").addEventListener("keydown", e => {
+  const move = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (move) { e.preventDefault(); showWeek(view.i + move * (e.shiftKey ? 26 : 1)); }
+});
+addEventListener("resize", () => growth($("rival").value));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { compare(); tree(); });
+</script>
+</body>
+</html>
